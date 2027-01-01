@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="uz">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ovozli shaxmat ustozi</title>
+<style>
+:root{color-scheme:light;--bg:#eef1ec;--p:#fff;--t:#17231d;--a:#1f6f54;--l:#e9e4d4;--d:#6f8f7c}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#121a16;--p:#1b2620;--t:#e6ede8;--a:#6cc7a4;--l:#cfc9b6;--d:#557263}}
+body{margin:0;background:var(--bg);color:var(--t);font:16px system-ui,sans-serif}
+main{max-width:940px;margin:auto;padding:16px;display:flex;flex-wrap:wrap;gap:20px}
+h1{width:100%;margin:0;font:600 26px Georgia,serif}
+#left{flex:1 1 320px;max-width:520px}
+#board{display:grid;grid-template-columns:repeat(8,1fr);aspect-ratio:1}
+#board button{border:0;padding:0;aspect-ratio:1;font-size:min(9vw,46px);background:var(--l);color:#111;cursor:pointer}
+#board button.k{background:var(--d)}#board button.s{box-shadow:inset 0 0 0 4px #e0a100}
+#bar{height:10px;background:#222;margin-top:8px}#fill{height:100%;width:50%;background:#fff;border-right:2px solid var(--a)}
+aside{flex:1 1 300px}
+button.b,select{font:inherit;padding:7px 11px;margin:0 4px 6px 0;border:1px solid var(--a);border-radius:6px;background:var(--p);color:var(--t)}
+#say{background:var(--p);border-left:4px solid var(--a);padding:12px;min-height:48px}
+textarea{width:100%;box-sizing:border-box;height:90px;background:var(--p);color:var(--t)}
+#list{max-height:220px;overflow:auto;padding:0}#list li{list-style:none;cursor:pointer;padding:3px}
+svg{width:100%;height:70px;background:var(--p)}
+</style>
+</head>
+<body>
+<main>
+<h1>Ovozli shaxmat ustozi</h1>
+<div id="left"><div id="board"></div><div id="bar" title="Kim ustun"><div id="fill"></div></div></div>
+<aside>
+<select id="color"><option value="w">Oqlar</option><option value="b">Qoralar</option></select>
+<select id="level"><option value="1">Oson</option><option value="5" selected>O‘rta</option><option value="12">Kuchli</option></select>
+<button class="b" id="new">Yangi o‘yin</button><button class="b" id="undo">Qaytarish</button>
+<button class="b" id="hint">Maslahat ber</button><button class="b" id="mic">🎤 Gapirish</button>
+<label><input type="checkbox" id="teach"> Murabbiy rejimi</label>
+<p id="say" aria-live="polite">Yuklanmoqda…</p>
+<p>Chess.com PGN’ini tashlang (tugagan o‘yin):</p>
+<textarea id="pgn"></textarea>
+<button class="b" id="an">Tahlil qilish</button>
+<div id="sum"></div><svg id="graph" viewBox="0 0 100 100" preserveAspectRatio="none"></svg><ol id="list"></ol>
+</aside>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const G={p:'♟',n:'♞',b:'♝',r:'♜',q:'♛',k:'♚'},N={p:'piyoda',n:'ot',b:'fil',r:'rux',q:'farzin',k:'shoh'};
+let game=new Chess(),sel=null,busy=false,me='w',asked=null,run=0;
+const engine=typeof STOCKFISH==='function'?STOCKFISH():null;
+let done=null,last=0,chain=Promise.resolve();
+if(engine)engine.onmessage=e=>{
+  const s=typeof e==='string'?e:e.data;
+  const m=s.match(/score (cp|mate) (-?\d+)/);
+  if(m)last=m[1]==='cp'?+m[2]:(+m[2]>0?10000:-10000);
+  if(s.startsWith('bestmove')&&done){done({best:s.split(' ')[1],cp:last});done=null;}
+};
+// natija: cp oqlar nuqtai nazaridan
+function think(fen,depth=10,skill=20){
+  const job=chain.then(()=>new Promise(res=>{
+    const g=new Chess(fen);
+    if(g.game_over())return res({best:null,cp:g.in_checkmate()?(g.turn()==='w'?-10000:10000):0});
+    last=0;
+    done=r=>res({best:r.best,cp:g.turn()==='w'?r.cp:-r.cp});
+    engine.postMessage('setoption name Skill Level value '+skill);
+    engine.postMessage('position fen '+fen);
+    engine.postMessage('go depth '+depth);
+  }));
+  chain=job;return job;
+}
+const win=cp=>50+50*(2/(1+Math.exp(-0.00368208*cp))-1);
+const accuracy=d=>Math.max(0,Math.min(100,103.1668*Math.exp(-0.04354*d)-3.1669));
+const grade=d=>d>=20?'qo‘pol xato':d>=10?'xato':d>=5?'noaniqlik':'yaxshi';
+function speak(text,en){
+  $('say').textContent=text;
+  if(en&&window.speechSynthesis){speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(en);u.lang='en-US';speechSynthesis.speak(u);}
+}
+const uci=s=>({from:s.slice(0,2),to:s.slice(2,4),promotion:s[4]||'q'});
+function describe(fen,best){
+  const g=new Chess(fen),m=g.move(uci(best));
+  const why=m.san.includes('#')?['mot qiladi','it is checkmate']:m.captured?[N[m.captured]+'ni oladi','it wins material or trades']:m.san.includes('+')?['shoh beradi','it gives check']:m.san.startsWith('O-')?['shohni xavfsiz qiladi','it keeps your king safe']:['pozitsiyani yaxshilaydi','it improves your position'];
+  return {uz:`${N[m.piece]} ${m.from}→${m.to} (${m.san}), chunki ${why[0]}`,en:`${m.san}, because ${why[1]}`};
+}
+function draw(fen){
+  const g=fen?new Chess(fen):game,b=g.board();$('board').innerHTML='';
+  for(let i=0;i<64;i++){
+    const k=me==='w'?i:63-i,r=k>>3,f=k%8,sq='abcdefgh'[f]+(8-r),p=b[r][f];
+    const el=document.createElement('button');
+    el.className=((r+f)%2?'k':'')+(sq===sel?' s':'');el.setAttribute('aria-label',sq);
+    if(p){el.textContent=G[p.type]+'\uFE0E';el.style.color=p.color==='w'?'#fff':'#111';if(p.color==='w')el.style.textShadow='0 0 3px #000';}
+    el.onclick=()=>click(sq);$('board').appendChild(el);
+  }
+}
+function bar(cp){$('fill').style.width=win(cp)+'%';}
+function click(sq){
+  if(busy||game.turn()!==me)return;
+  const p=game.get(sq);
+  if(p&&p.color===me){sel=sq;draw();return;}
+  if(sel){const from=sel;sel=null;play({from,to:sq,promotion:'q'});draw();}
+}
+async function play(mv){
+  if(busy||game.turn()!==me)return;
+  const before=game.fen(),m=game.move(mv,{sloppy:true});
+  if(!m){speak('Bu yurish mumkin emas.','Illegal move');return;}
+  busy=true;asked=null;const id=run;sel=null;draw();
+  const a=await think(before),b=await think(game.fen());
+  if(id!==run)return;
+  const sign=me==='w'?1:-1,d=win(a.cp*sign)-win(b.cp*sign);
+  bar(b.cp);
+  if(d>=5&&a.best){const x=describe(before,a.best);speak(`${m.san}: ${grade(d)}. Yaxshirog‘i: ${x.uz}.`,`Careful. Better was ${x.en}`);}
+  else speak(`${m.san}: yaxshi yurish.`,'Good move');
+  if(game.game_over())speak('O‘yin tugadi. '+$('say').textContent,'Game over');
+  else await bot(id,d<5);
+  if(id===run)busy=false;
+}
+async function bot(id,announce){
+  const r=await think(game.fen(),+$('level').value>5?10:5,+$('level').value);
+  if(id!==run)return;
+  const m=game.move(uci(r.best));draw();
+  $('say').textContent+=` Kompyuter: ${m.san}.`;
+  if(announce&&window.speechSynthesis){const u=new SpeechSynthesisUtterance('I play '+m.san);u.lang='en-US';speechSynthesis.speak(u);}
+}
+async function newGame(){
+  const id=++run;game=new Chess();me=$('color').value;sel=asked=null;busy=true;draw();bar(0);
+  speak('Yangi o‘yin. Omad!','New game. Good luck');
+  if(me==='b')await bot(id,true);
+  if(id===run)busy=false;
+}
+async function hint(){
+  if(busy||game.game_over())return;
+  const fen=game.fen(),id=run;
+  if($('teach').checked&&asked!==fen){asked=fen;speak('Avval o‘ylang: qanday yurardingiz? Yana “Maslahat ber”ni bosing.','What would you play? Ask again for the answer');return;}
+  const r=await think(fen,12);
+  if(id!==run||fen!==game.fen())return;
+  const x=describe(fen,r.best);speak('Maslahat: '+x.uz+'.','I suggest '+x.en);
+}
+function voice(){
+  const R=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!R)return speak('Bu brauzerda ovozli buyruq ishlamaydi. Chrome’da oching.');
+  const r=new R();r.lang='en-US';
+  r.onresult=e=>{
+    let s=e.results[0][0].transcript.toLowerCase();
+    if(/hint|help|advice/.test(s))return hint();
+    if(/castle/.test(s))return play(/long|queen/.test(s)?'O-O-O':'O-O');
+    s=s.replace(/\b(night|knight|horse)\b/g,'n').replace(/bishop/g,'b').replace(/rook/g,'r').replace(/queen/g,'q').replace(/king/g,'k').replace(/pawn|takes|to|captures/g,'').replace(/one/g,'1').replace(/two/g,'2').replace(/three/g,'3').replace(/four|for/g,'4').replace(/five/g,'5').replace(/six/g,'6').replace(/seven/g,'7').replace(/eight/g,'8').replace(/[^a-h1-8nrqk]/g,'');
+    const sq=s.match(/[a-h][1-8]/g);if(!sq)return speak('Tushunmadim: “'+e.results[0][0].transcript+'”','Please repeat');
+    const to=sq[sq.length-1],piece=/^[nbrqk]/.test(s)&&!(s[0]==='b'&&/^b[1-8]/.test(s))?s[0]:'p';
+    const c=game.moves({verbose:true}).filter(m=>m.to===to&&(sq.length>1?m.from===sq[0]:m.piece===piece));
+    if(c.length===1||c.length===4&&c[0].promotion)play({from:c[0].from,to,promotion:'q'});
+    else speak(c.length?'Ikki figura bora oladi. Boshlang‘ich katakni ham ayting.':'Bunday yurish yo‘q.','Please say it again');
+  };
+  r.onerror=()=>speak('Mikrofon ishlamadi. Ruxsatni tekshiring.');
+  r.start();speak('Eshityapman…');
+}
+async function analyse(){
+  const text=$('pgn').value.replace(/\{[^}]*\}/g,''),g=new Chess();
+  if(!text.trim()||!g.load_pgn(text,{sloppy:true}))return speak('PGN o‘qilmadi. To‘liq matnni nusxalab tashlang.');
+  const id=++run;busy=true;const moves=g.history(),w=new Chess(),head=text.match(/\[FEN "([^"]+)"\]/);
+  if(head)w.load(head[1]);
+  $('list').innerHTML='';let prev=await think(w.fen()),pts=[win(prev.cp)];const acc={w:[],b:[]};
+  for(let i=0;i<moves.length;i++){
+    speak(`Tahlil: ${i+1} / ${moves.length}`);
+    const fen=w.fen(),m=w.move(moves[i]),now=await think(w.fen());
+    if(id!==run)return;
+    const s=m.color==='w'?1:-1,d=Math.max(0,win(prev.cp*s)-win(now.cp*s)),best=prev.best;
+    acc[m.color].push(accuracy(d));pts.push(win(now.cp));
+    const li=document.createElement('li');
+    li.textContent=`${Math.floor(i/2)+1}${s>0?'.':'…'} ${m.san}: ${grade(d)}`;
+    li.onclick=()=>{
+      if(d<5){draw(w_after);return;}
+      const x=describe(fen,best);draw(fen);speak(`${m.san} o‘rniga: ${x.uz}. O‘zingiz ko‘rib chiqing.`,'Better was '+x.en);
+    };
+    const w_after=w.fen();$('list').appendChild(li);prev=now;
+  }
+  const avg=a=>a.length?Math.round(a.reduce((x,y)=>x+y)/a.length):'–';
+  $('sum').textContent=`Aniqlik: oqlar ${avg(acc.w)}%, qoralar ${avg(acc.b)}%`;
+  $('graph').innerHTML=`<polyline fill="none" stroke="currentColor" vector-effect="non-scaling-stroke" points="${pts.map((p,i)=>i/(pts.length-1||1)*100+','+(100-p)).join(' ')}"/>`;
+  speak('Tahlil tayyor. Xatoni bosib ko‘ring. O‘yinga qaytish uchun “Yangi o‘yin”.','Analysis is ready');
+}
+$('new').onclick=newGame;$('color').onchange=newGame;$('hint').onclick=hint;$('mic').onclick=voice;$('an').onclick=analyse;
+$('undo').onclick=()=>{if(busy)return;game.undo();if(game.turn()!==me)game.undo();sel=asked=null;draw();speak('Qaytarildi.');if(game.turn()!==me){const id=run;busy=true;bot(id).then(()=>busy=false);}};
+draw();
+if(engine){engine.postMessage('uci');newGame();}else speak('Dvigatel yuklanmadi. Internetni tekshirib, sahifani yangilang.');
+</script>
+</body>
+</html>
